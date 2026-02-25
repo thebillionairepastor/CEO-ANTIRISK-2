@@ -9,6 +9,39 @@ import { ChatMessage, StoredReport, KnowledgeDocument, WeeklyTip } from "../type
 const getAI = () => new GoogleGenAI({ apiKey: process.env.API_KEY });
 
 /**
+ * Streaming Advisor response for "ChatGPT-like" real-time feedback.
+ */
+export async function* streamAdvisorResponse(
+  history: ChatMessage[], 
+  currentMessage: string,
+  knowledgeBase: KnowledgeDocument[] = []
+) {
+  const ai = getAI();
+  const conversationContext = history.map(h => `${h.role.toUpperCase()}: ${h.text}`).join('\n');
+  const fullPrompt = `INTERNAL KNOWLEDGE VAULT: ${JSON.stringify(knowledgeBase)}\n\nEXECUTIVE HISTORY:\n${conversationContext}\n\nCEO QUERY: ${currentMessage}`;
+
+  try {
+    const stream = await ai.models.generateContentStream({
+      model: 'gemini-3-flash-preview',
+      contents: fullPrompt,
+      config: {
+        systemInstruction: SYSTEM_INSTRUCTION_ADVISOR,
+        thinkingConfig: { thinkingBudget: 0 } // Disable thinking for maximum speed
+      }
+    });
+
+    for await (const chunk of stream) {
+      if (chunk.text) {
+        yield chunk.text;
+      }
+    }
+  } catch (error) {
+    console.error("Advisor Streaming Error:", error);
+    yield "Error connecting to Intelligence Vault. Check connectivity.";
+  }
+}
+
+/**
  * Dynamic Topic Suggestion Engine
  */
 export const fetchTopicSuggestions = async (query: string): Promise<string[]> => {
@@ -26,7 +59,8 @@ export const fetchTopicSuggestions = async (query: string): Promise<string[]> =>
         responseSchema: {
           type: Type.ARRAY,
           items: { type: Type.STRING }
-        }
+        },
+        thinkingConfig: { thinkingBudget: 0 }
       }
     });
 
@@ -39,7 +73,6 @@ export const fetchTopicSuggestions = async (query: string): Promise<string[]> =>
 
 /**
  * High-Definition Image Generation for Training Guides.
- * Switched to gemini-2.5-flash-image to resolve quota issues as it has much higher availability.
  */
 export const generateTrainingImage = async (description: string): Promise<string | null> => {
   const ai = getAI();
@@ -73,7 +106,6 @@ export const generateTrainingImage = async (description: string): Promise<string
   } catch (error: any) {
     console.error("Image Generation Error:", error);
     
-    // Explicitly handle quota and auth errors to trigger UI reset
     if (error?.message?.toLowerCase().includes("quota") || 
         error?.message?.toLowerCase().includes("429") ||
         error?.message?.includes("Requested entity was not found")) {
@@ -88,7 +120,6 @@ export const generateTrainingImage = async (description: string): Promise<string
 
 /**
  * Training Module Generator.
- * Switched to gemini-3-flash-preview for much higher rate limits.
  */
 export const generateTrainingModule = async (topic: string, week: number = 1, role: string = "All Roles"): Promise<{ text: string; sources?: Array<{ title: string; url: string }> }> => {
   const ai = getAI();
@@ -108,6 +139,7 @@ export const generateTrainingModule = async (topic: string, week: number = 1, ro
       config: {
         systemInstruction: SYSTEM_INSTRUCTION_TRAINER,
         tools: [{ googleSearch: {} }],
+        thinkingConfig: { thinkingBudget: 0 }
       }
     });
 
@@ -127,7 +159,7 @@ export const generateTrainingModule = async (topic: string, week: number = 1, ro
     if (error?.message?.toLowerCase().includes("quota")) {
       window.dispatchEvent(new CustomEvent('gemini-api-error', { detail: { message: "Quota exceeded." } }));
     }
-    return { text: "Error generating training content due to API quota limits. Please try again or switch to a billed key." };
+    return { text: "Error generating training content due to API quota limits." };
   }
 };
 
@@ -146,6 +178,7 @@ export const generateAdvisorResponse = async (
       contents: fullPrompt,
       config: {
         systemInstruction: SYSTEM_INSTRUCTION_ADVISOR,
+        thinkingConfig: { thinkingBudget: 0 }
       }
     });
 
@@ -161,7 +194,7 @@ export const fetchBestPractices = async (topic?: string): Promise<{ text: string
     const response = await ai.models.generateContent({
       model: 'gemini-3-flash-preview',
       contents: `Intelligence brief: ${topic || 'Physical Security Trends 2025'}`,
-      config: { tools: [{ googleSearch: {} }] },
+      config: { tools: [{ googleSearch: {} }], thinkingConfig: { thinkingBudget: 0 } },
     });
 
     const sources = response.candidates?.[0]?.groundingMetadata?.groundingChunks
@@ -187,6 +220,7 @@ export const getTrainingSuggestions = async (recentReports: StoredReport[]): Pro
     const response = await ai.models.generateContent({
       model: 'gemini-3-flash-preview',
       contents: `Suggest 3 training titles based on incidents:\n${context}\nReturn strings separated by |||`,
+      config: { thinkingConfig: { thinkingBudget: 0 } }
     });
     return (response.text || "").split('|||').map(t => t.trim());
   } catch (error) {
@@ -200,7 +234,7 @@ export const generateWeeklyTip = async (previousTips: WeeklyTip[]): Promise<stri
     const response = await ai.models.generateContent({
       model: 'gemini-3-flash-preview',
       contents: "Generate a new Weekly Strategic Focus tip.",
-      config: { systemInstruction: SYSTEM_INSTRUCTION_WEEKLY_TIP }
+      config: { systemInstruction: SYSTEM_INSTRUCTION_WEEKLY_TIP, thinkingConfig: { thinkingBudget: 0 } }
     });
     return response.text || "Stay vigilant.";
   } catch (error) {
@@ -215,6 +249,7 @@ export const analyzeReport = async (reportText: string, context: StoredReport[] 
     const response = await ai.models.generateContent({
       model: 'gemini-3-flash-preview',
       contents: `Analyze this security report and provide tactical recommendations: ${reportText}${contextStr}`,
+      config: { thinkingConfig: { thinkingBudget: 0 } }
     });
     return response.text || "Analysis complete.";
   } catch (error) {
@@ -230,6 +265,7 @@ export const analyzePatrolEffectiveness = async (reports: StoredReport[], knowle
     const response = await ai.models.generateContent({
       model: 'gemini-3-flash-preview',
       contents: `Evaluate patrol effectiveness based on site data and incident patterns:\n${context}${kbContext}`,
+      config: { thinkingConfig: { thinkingBudget: 0 } }
     });
     return response.text || "Strategic evaluation complete.";
   } catch (error) {

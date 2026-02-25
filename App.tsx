@@ -7,7 +7,7 @@ import ShareButton from './components/ShareButton';
 import IncidentChart from './components/IncidentChart';
 import { View, ChatMessage, Template, SecurityRole, StoredReport, WeeklyTip, UserProfile, KnowledgeDocument, SavedTrend, StoredTrainingModule } from './types';
 import { STATIC_TEMPLATES, SECURITY_TRAINING_DB } from './constants';
-import { generateAdvisorResponse, generateTrainingModule, analyzeReport, fetchBestPractices, generateWeeklyTip, getTrainingSuggestions, analyzePatrolEffectiveness, fetchTopicSuggestions, generateTrainingImage } from './services/geminiService';
+import { generateAdvisorResponse, generateTrainingModule, analyzeReport, fetchBestPractices, generateWeeklyTip, getTrainingSuggestions, analyzePatrolEffectiveness, fetchTopicSuggestions, generateTrainingImage, streamAdvisorResponse } from './services/geminiService';
 
 const AntiRiskLogo = ({ className = "w-24 h-24", light = false }: { className?: string; light?: boolean }) => (
   <svg viewBox="0 0 100 100" className={className} xmlns="http://www.w3.org/2000/svg">
@@ -248,15 +248,48 @@ function App() {
   };
 
   const handleSendMessage = async () => {
-    if (!inputMessage.trim()) return;
-    const userMsg: ChatMessage = { id: Date.now().toString(), role: 'user', text: inputMessage, timestamp: Date.now() };
-    setMessages(prev => [...prev, userMsg]);
+    if (!inputMessage.trim() || isAdvisorThinking) return;
+    
+    const userMsgId = Date.now().toString();
+    const aiMsgId = userMsgId + '_ai';
+    
+    const userMsg: ChatMessage = { 
+      id: userMsgId, 
+      role: 'user', 
+      text: inputMessage, 
+      timestamp: Date.now() 
+    };
+    
+    const initialAiMsg: ChatMessage = {
+      id: aiMsgId,
+      role: 'model',
+      text: '',
+      timestamp: Date.now() + 1,
+      isPinned: false
+    };
+
+    setMessages(prev => [...prev, userMsg, initialAiMsg]);
     setInputMessage('');
     setIsAdvisorThinking(true);
-    const response = await generateAdvisorResponse(messages, inputMessage, knowledgeBase);
-    const aiMsg: ChatMessage = { id: Date.now().toString() + 'ai', role: 'model', text: response.text, timestamp: Date.now(), isPinned: false };
-    setMessages(prev => [...prev, aiMsg]);
-    setIsAdvisorThinking(false);
+
+    try {
+      const stream = streamAdvisorResponse(messages, inputMessage, knowledgeBase);
+      let fullText = '';
+      
+      for await (const chunk of stream) {
+        fullText += chunk;
+        setMessages(prev => prev.map(msg => 
+          msg.id === aiMsgId ? { ...msg, text: fullText } : msg
+        ));
+      }
+    } catch (err) {
+      console.error("Chat Stream Error:", err);
+      setMessages(prev => prev.map(msg => 
+        msg.id === aiMsgId ? { ...msg, text: "Connectivity lost. Retrying synchronization..." } : msg
+      ));
+    } finally {
+      setIsAdvisorThinking(false);
+    }
   };
 
   const togglePinMessage = (messageId: string) => {
@@ -832,7 +865,7 @@ function App() {
                {advisorViewMode === 'CHAT' ? (
                  <>
                    <div className="flex-1 overflow-y-auto p-6 space-y-6 scrollbar-hide">
-                     {messages.map(msg => (
+                     {messages.map((msg, idx) => (
                        <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                          <div className={`group relative max-w-[85%] p-5 rounded-2xl ${msg.role === 'user' ? 'bg-blue-600 text-white rounded-br-none' : 'bg-slate-800 text-slate-100 rounded-bl-none border border-slate-700'}`}>
                            {msg.role === 'model' && (
@@ -845,6 +878,11 @@ function App() {
                              </button>
                            )}
                            <MarkdownRenderer content={msg.text} />
+                           {msg.role === 'model' && isAdvisorThinking && idx === messages.length - 1 && (
+                             <div className="mt-4 flex items-center gap-2 text-[10px] font-black text-blue-400 uppercase tracking-widest animate-pulse">
+                               <RefreshCw size={10} className="animate-spin" /> Streaming Intelligence...
+                             </div>
+                           )}
                            {msg.isPinned && msg.role === 'model' && (
                              <div className="mt-3 pt-3 border-t border-slate-700 flex items-center gap-2 text-[10px] font-bold text-yellow-500/60 uppercase tracking-widest">
                                <Pin size={10} /> Secured in Pinned Vault
@@ -853,12 +891,11 @@ function App() {
                          </div>
                        </div>
                      ))}
-                     {isAdvisorThinking && <div className="flex gap-2 p-4 bg-slate-800 rounded-xl w-fit animate-pulse"><div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce"></div><div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce delay-100"></div></div>}
                      <div ref={chatEndRef} />
                    </div>
                    <div className="p-6 border-t border-slate-700/50 flex gap-3 bg-slate-900/20">
-                     <input value={inputMessage} onChange={(e) => setInputMessage(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()} placeholder="Consult strategic intel..." className="flex-1 bg-slate-900/50 border border-slate-700 rounded-2xl px-6 py-4 text-white focus:outline-none focus:border-blue-500 transition-colors" />
-                     <button onClick={handleSendMessage} disabled={!inputMessage.trim()} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white p-4 rounded-2xl shadow-lg flex items-center justify-center transition-all"><Send size={24} /></button>
+                     <input value={inputMessage} onChange={(e) => setInputMessage(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()} placeholder="Consult strategic intel..." className="flex-1 bg-slate-900/50 border border-slate-700 rounded-2xl px-6 py-4 text-white focus:outline-none focus:border-blue-500 transition-colors disabled:opacity-50" disabled={isAdvisorThinking} />
+                     <button onClick={handleSendMessage} disabled={!inputMessage.trim() || isAdvisorThinking} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white p-4 rounded-2xl shadow-lg flex items-center justify-center transition-all"><Send size={24} /></button>
                    </div>
                  </>
                ) : (
